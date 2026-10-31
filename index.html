@@ -653,60 +653,148 @@ const optOn = k => store.get(k, "on") !== "off";
 const buzz = p => { if (optOn("buzz") && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) try { navigator.vibrate(p); } catch (e) {} };   // phones allow it only after a tap
 // sound effects, made in the app with Web Audio (nothing to download); Settings > Sounds turns them all off.
 // Phones only allow sound after the first tap, so the launch screen stays silent.
+// The style: a holographic assistant (data chirps, glassy chimes, a room tail) over an electric race motor.
 const sfx = (() => {
-  let ctx = null, master = null, noiseBuf = null, lastAlarm = 0;
+  let ctx = null, out = null, rev = null, echo = null, noiseBuf = null, grit = null, lastAlarm = 0;
   const ac = () => {
-    if (!ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; ctx = new C();
-      master = ctx.createDynamicsCompressor(); master.connect(ctx.destination); }
+    if (!ctx) {
+      const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; ctx = new C();
+      // master: a soft clipper instead of a compressor, so quiet sounds keep their level and only the loudest peaks are rounded off
+      const clip = ctx.createWaveShaper(), cc = new Float32Array(2048); for (let i = 0; i < 2048; i++) cc[i] = Math.tanh(2 * (i / 1023.5 - 1)) * 0.95;
+      clip.curve = cc; clip.connect(ctx.destination); out = ctx.createGain(); out.gain.value = 1.75; out.connect(clip);
+      // a generated room (no file): decaying stereo noise gives every sound its holographic tail
+      const len = ctx.sampleRate * 2.2 | 0, ir = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2); }
+      rev = ctx.createConvolver(); rev.buffer = ir; const rg = ctx.createGain(); rg.gain.value = 0.55; rev.connect(rg); rg.connect(out);
+      // ping-pong echo, left then right, for the data chirps
+      echo = ctx.createGain(); const dl = ctx.createDelay(1), dr = ctx.createDelay(1), fb = ctx.createGain(), lp = ctx.createBiquadFilter(), mg = ctx.createChannelMerger(2), eg = ctx.createGain();
+      dl.delayTime.value = 0.16; dr.delayTime.value = 0.24; fb.gain.value = 0.38; lp.type = "lowpass"; lp.frequency.value = 4200; eg.gain.value = 0.5;
+      echo.connect(dl); dl.connect(dr); dr.connect(lp); lp.connect(fb); fb.connect(dl);
+      dl.connect(mg, 0, 0); dr.connect(mg, 0, 1); mg.connect(eg); eg.connect(out); eg.connect(rev);
+      // soft saturation for the motor's bite
+      const k = 3, cv = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; cv[i] = Math.tanh(k * x) / Math.tanh(k); } grit = cv;
+    }
     if (ctx.state === "suspended") ctx.resume(); return ctx;
   };
   const on = () => optOn("sound") && ac();
-  // a tone that glides from f0 to f1, with a soft attack and release; optional low-pass filter
-  function tone(f0, f1, dur, { type = "sine", vol = 0.1, at = 0, lp = 0, q = 1 } = {}) {
-    const c = ctx, t = c.currentTime + at, o = c.createOscillator(), g = c.createGain();
-    o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.04, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    let n = o; if (lp) { const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = lp; f.Q.value = q; o.connect(f); n = f; }
-    n.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.05);
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  // the end of every voice: gain envelope -> stereo position -> dry out, room and echo sends
+  function tail(node, t, end, { vol, att = 0.01, hold = 0, pan = 0, pan1 = pan, wet = 0.15, ech = 0 }) {
+    const c = ctx, g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(att, (end - t) / 2));
+    if (hold) g.gain.setValueAtTime(vol, t + hold); g.gain.exponentialRampToValueAtTime(0.0001, end);
+    node.connect(g); let n = g;
+    if (c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.setValueAtTime(pan, t); if (pan1 !== pan) p.pan.linearRampToValueAtTime(pan1, end); g.connect(p); n = p; }
+    n.connect(out);
+    if (wet) { const s = c.createGain(); s.gain.value = wet; n.connect(s); s.connect(rev); }
+    if (ech) { const s = c.createGain(); s.gain.value = ech; n.connect(s); s.connect(echo); }
   }
-  // filtered noise whose band sweeps from f0 to f1: whooshes, swishes, the electric charge-up
-  function noise(f0, f1, dur, { vol = 0.08, at = 0, q = 1.2, type = "bandpass" } = {}) {
-    const c = ctx, t = c.currentTime + at;
+  // a tone gliding f0 -> f1; n detuned copies (spread in cents) thicken it; optional sweeping low-pass and saturation
+  function voice(f0, f1, dur, o = {}) {
+    const { type = "sine", at = 0, n = 1, spread = 0, lp = 0, lp1 = lp, q = 1, drive = false } = o;
+    const c = ctx, t = c.currentTime + at, end = t + dur, mix = c.createGain(); mix.gain.value = 1 / Math.sqrt(n);
+    for (let i = 0; i < n; i++) {
+      const os = c.createOscillator(); os.type = type; os.detune.value = n > 1 ? (i / (n - 1) - 0.5) * 2 * spread : 0;
+      os.frequency.setValueAtTime(f0, t); if (f1 !== f0) os.frequency.exponentialRampToValueAtTime(Math.max(1, f1), end);
+      os.connect(mix); os.start(t); os.stop(end + 0.05);
+    }
+    let n2 = mix;
+    if (drive) { const w = c.createWaveShaper(); w.curve = grit; n2.connect(w); n2 = w; }
+    if (lp) { const f = c.createBiquadFilter(); f.type = "lowpass"; f.Q.value = q; f.frequency.setValueAtTime(lp, t); if (lp1 !== lp) f.frequency.exponentialRampToValueAtTime(lp1, end); n2.connect(f); n2 = f; }
+    tail(n2, t, end, { vol: 0.1, ...o });
+  }
+  // filtered noise whose band sweeps f0 -> f1: whooshes, risers, air
+  function noise(f0, f1, dur, o = {}) {
+    const { at = 0, q = 1.2, type = "bandpass", att = dur * 0.35 } = o, c = ctx, t = c.currentTime + at, end = t + dur;
     if (!noiseBuf) { noiseBuf = c.createBuffer(1, c.sampleRate, c.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
-    const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
-    src.buffer = noiseBuf; src.loop = true; f.type = type; f.Q.value = q;
-    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(f); f.connect(g); g.connect(master); src.start(t); src.stop(t + dur + 0.05);
+    const src = c.createBufferSource(), f = c.createBiquadFilter();
+    src.buffer = noiseBuf; src.loop = true; src.playbackRate.value = rnd(0.9, 1.1); f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, end);
+    src.connect(f); src.start(t); src.stop(end + 0.05);
+    tail(f, t, end, { vol: 0.06, ...o, att });
+  }
+  // a glassy chime: a sine with inharmonic partials, each fading faster than the last
+  function bell(f, at, vol, pan = 0, wet = 0.4) {
+    [[1, 1, 1.3], [2.76, 0.35, 0.6], [5.4, 0.16, 0.3], [8.93, 0.06, 0.15]].forEach(([r, a, d]) =>
+      voice(f * r, f * r, d, { at, vol: vol * a, att: 0.003, pan, wet }));
+  }
+  // the electric race motor: stacked saws and a sub square that follow the speed points [[time, Hz], ...], through a resonant filter
+  function motor(at, pts, vol, { pan = 0, pan1 = pan } = {}) {
+    const c = ctx, t = c.currentTime + at, end = t + pts[pts.length - 1][0], mix = c.createGain(), w = c.createWaveShaper(), f = c.createBiquadFilter();
+    w.curve = grit; f.type = "lowpass"; f.Q.value = 7;
+    const glide = (param, r, cap) => { param.setValueAtTime(pts[0][1] * r, t); for (const [pt, pf] of pts.slice(1)) param.exponentialRampToValueAtTime(Math.min(cap, pf * r), t + pt); };
+    for (const [r, type, a] of [[1, "sawtooth", 1], [2.01, "sawtooth", 0.45], [0.5, "square", 0.35], [3, "sine", 0.25]]) {
+      const os = c.createOscillator(), og = c.createGain(); os.type = type; og.gain.value = a; glide(os.frequency, r, 20000);
+      os.connect(og); og.connect(mix); os.start(t); os.stop(end + 0.05);
+    }
+    glide(f.frequency, 4, 12000); mix.gain.value = 0.5; mix.connect(w); w.connect(f);
+    tail(f, t, end, { vol, att: 0.08, hold: Math.max(0.1, end - t - 0.25), pan, pan1, wet: 0.15 });
   }
   return {
-    // the dashboard's start-up, in time with its animation: telltale blips, charge-up, panel thunks, a rev with the tachometer sweep
+    // the dashboard waking up, in time with its animation: power-on drop, data chirps with the telltales, a charging shimmer
+    // as the outlines draw, panels locking in left to right, the motor revving with the tachometer sweep, then an "online" chord
     ignition() {
       if (!on()) return;
-      [0.12, 0.3, 0.48].forEach(at => tone(1560, 1560, 0.06, { type: "square", vol: 0.025, at, lp: 4000 }));
-      noise(300, 5200, 0.6, { vol: 0.05, at: 0.55, q: 6 }); tone(90, 520, 0.6, { type: "sawtooth", vol: 0.025, at: 0.55, lp: 1400 });
-      [1.0, 1.06, 1.12, 1.18, 1.24].forEach((at, i) => tone(140 - i * 6, 60, 0.12, { vol: 0.07, at }));
-      tone(70, 330, 0.5, { type: "sawtooth", vol: 0.06, at: 1.2, lp: 1100, q: 4 }); tone(330, 330, 0.12, { type: "sawtooth", vol: 0.05, at: 1.7, lp: 1100, q: 4 });
-      tone(330, 85, 0.45, { type: "sawtooth", vol: 0.05, at: 1.82, lp: 900, q: 4 }); tone(1320, 1320, 0.1, { vol: 0.035, at: 2.25 });
+      voice(72, 34, 0.9, { vol: 0.24, att: 0.005, wet: 0.1 }); noise(180, 1600, 0.45, { vol: 0.05, q: 0.7 });
+      for (let i = 0; i < 11; i++) { const f = rnd(1400, 3600); voice(f, f * (Math.random() < 0.5 ? 1.5 : 0.7), 0.045, { at: 0.08 + i * 0.042 + rnd(0, 0.02), vol: 0.04, att: 0.003, pan: rnd(-0.8, 0.8), ech: 0.6, wet: 0.2 }); }
+      [0.12, 0.3, 0.48].forEach(at => voice(2093, 2093, 0.08, { type: "triangle", at, vol: 0.05, att: 0.003, ech: 0.4 }));
+      [164.8, 246.9, 329.6].forEach((f, i) => voice(f, f * 1.003, 0.75, { type: "sawtooth", at: 0.5, n: 3, spread: 12, lp: 300, lp1: 5500, q: 6, vol: 0.035, att: 0.5, pan: [-0.6, 0, 0.6][i], wet: 0.4 }));
+      noise(400, 8000, 0.65, { at: 0.5, q: 3, vol: 0.045, pan: -0.5, pan1: 0.5, wet: 0.3 }); voice(220, 1760, 0.6, { at: 0.5, vol: 0.02, att: 0.4, wet: 0.3 });
+      [1318.5, 1480, 1661, 1976, 2217].forEach((f, i) => { const at = 1.0 + i * 0.06, pan = -0.8 + i * 0.4;
+        voice(170, 58, 0.12, { at, vol: 0.12, att: 0.003, pan, wet: 0.1 }); bell(f, at, 0.03, pan); });
+      motor(1.2, [[0, 90], [0.5, 620], [0.62, 640], [1.05, 110]], 0.07);
+      [659.3, 830.6, 987.8, 1244.5].forEach((f, i) => bell(f, 2.25 + i * 0.03, 0.045, -0.45 + i * 0.3, 0.5));
+      [329.6, 493.9, 622.3].forEach(f => voice(f, f, 1.3, { type: "sawtooth", at: 2.25, n: 2, spread: 9, lp: 2200, lp1: 500, vol: 0.018, att: 0.05, wet: 0.6 }));
+      voice(62, 40, 0.5, { at: 2.25, vol: 0.18, att: 0.005, wet: 0.1 }); noise(6000, 9500, 0.9, { at: 2.25, type: "highpass", q: 0.5, vol: 0.02, att: 0.05, wet: 0.5 });
     },
-    whoosh() { if (on()) { noise(500, 3800, 0.55, { vol: 0.07, q: 0.9 }); tone(180, 90, 0.5, { vol: 0.03, at: 0.1 }); } },
-    split() { if (on()) { noise(1800, 400, 0.45, { vol: 0.06, q: 1 }); tone(160, 70, 0.2, { type: "triangle", vol: 0.08, at: 0.42 }); tone(900, 900, 0.04, { type: "square", vol: 0.02, at: 0.45, lp: 3000 }); } },
-    join() { if (on()) { noise(400, 1800, 0.45, { vol: 0.06, q: 1 }); tone(120, 60, 0.18, { type: "triangle", vol: 0.09, at: 0.5 }); tone(700, 700, 0.04, { type: "square", vol: 0.02, at: 0.52, lp: 3000 }); } },
-    swish() { if (on()) noise(900, 4200, 0.22, { vol: 0.035, q: 1.4 }); },
-    tick() { if (on()) tone(2400, 1800, 0.03, { type: "square", vol: 0.012, lp: 5000 }); },
-    // drive modes: Eco a soft chime, Drive a firm tone, Sport an aggressive rev blip
+    // tapping the kart: the camera flies past, a turbine pitch dropping as it settles in the seat
+    whoosh() {
+      if (!on()) return;
+      noise(300, 4000, 0.7, { vol: 0.14, q: 1.2, pan: -0.7, pan1: 0.7, wet: 0.25 });
+      voice(420, 140, 0.7, { type: "sawtooth", lp: 1200, lp1: 400, q: 4, vol: 0.03, pan: -0.5, pan1: 0.5, wet: 0.2 });
+      voice(80, 45, 0.4, { at: 0.5, vol: 0.1, att: 0.01, wet: 0.1 });
+    },
+    // holding the kart: a servo whine, then a metal clank as the parts lock apart (and the reverse going back together)
+    split() {
+      if (!on()) return;
+      voice(300, 900, 0.42, { type: "sawtooth", n: 2, spread: 8, lp: 800, lp1: 3000, q: 5, vol: 0.03, wet: 0.2 }); noise(1500, 400, 0.45, { vol: 0.08 });
+      voice(150, 55, 0.18, { at: 0.42, vol: 0.16, att: 0.003, wet: 0.1 }); bell(620, 0.42, 0.035, 0.2, 0.3);
+      noise(4000, 2000, 0.07, { at: 0.42, type: "highpass", vol: 0.05, att: 0.003 });
+    },
+    join() {
+      if (!on()) return;
+      voice(900, 300, 0.46, { type: "sawtooth", n: 2, spread: 8, lp: 3000, lp1: 800, q: 5, vol: 0.03, wet: 0.2 }); noise(400, 1500, 0.45, { vol: 0.08 });
+      voice(120, 48, 0.2, { at: 0.48, vol: 0.18, att: 0.003, wet: 0.1 }); bell(520, 0.48, 0.035, -0.2, 0.3);
+      noise(3500, 1800, 0.07, { at: 0.48, type: "highpass", vol: 0.05, att: 0.003 });
+    },
+    // menu or full map opening: an airy swipe and a hologram blip
+    swish() { if (on()) { noise(800, 6000, 0.25, { vol: 0.1, q: 1.6, pan: -0.4, pan1: 0.4, wet: 0.2 }); voice(1760, 2637, 0.08, { at: 0.05, vol: 0.035, att: 0.003, ech: 0.4 }); } },
+    tick() { if (on()) voice(3200, 2400, 0.025, { vol: 0.03, att: 0.002, wet: 0.08 }); },
+    // drive modes: Eco a calm glassy chime, Drive a firm synth stab, Sport an electric launch
     mode(n) {
       if (!on()) return;
-      if (n === 0) { tone(660, 660, 0.25, { vol: 0.05 }); tone(990, 990, 0.35, { vol: 0.04, at: 0.12 }); }
-      else if (n === 2) { tone(90, 420, 0.28, { type: "sawtooth", vol: 0.07, lp: 1500, q: 5 }); tone(420, 140, 0.35, { type: "sawtooth", vol: 0.06, at: 0.27, lp: 1200, q: 5 }); }
-      else { tone(440, 440, 0.18, { type: "triangle", vol: 0.07 }); tone(587, 587, 0.22, { type: "triangle", vol: 0.06, at: 0.12 }); }
+      if (n === 0) { bell(880, 0, 0.065, -0.3); bell(1318.5, 0.1, 0.06, 0.3); voice(440, 440, 0.6, { type: "triangle", vol: 0.025, att: 0.15, wet: 0.5 }); }
+      else if (n === 2) {
+        motor(0, [[0, 140], [0.55, 1100], [0.7, 1150]], 0.085, { pan: -0.3, pan1: 0.3 }); voice(90, 40, 0.35, { vol: 0.2, att: 0.005, wet: 0.1 });
+        noise(2000, 7000, 0.6, { type: "highpass", vol: 0.03, wet: 0.2 }); voice(1760, 1760, 0.06, { at: 0.62, vol: 0.035, att: 0.003, ech: 0.5 });
+      }
+      else { [293.7, 440, 587.3].forEach(f => voice(f, f, 0.35, { type: "sawtooth", n: 2, spread: 10, lp: 3000, lp1: 800, q: 3, vol: 0.035, att: 0.005, wet: 0.3 })); voice(73, 55, 0.3, { vol: 0.12, att: 0.005 }); }
     },
-    lapStart() { if (on()) tone(880, 880, 0.14, { type: "square", vol: 0.04, lp: 3000 }); },
-    lapStop() { if (!on()) return; tone(660, 660, 0.11, { type: "square", vol: 0.04, lp: 3000 }); tone(990, 990, 0.18, { type: "square", vol: 0.04, at: 0.14, lp: 3000 }); },
-    // a critical fault appears: a two-tone alarm, at most every 20 s
+    // lap start: a sharp "go" with a punch; lap stop: a rising three-note finish with a shimmer
+    lapStart() { if (!on()) return; voice(1046.5, 1046.5, 0.18, { type: "square", lp: 4000, vol: 0.06, att: 0.003, ech: 0.3 }); voice(90, 45, 0.25, { vol: 0.15, att: 0.005 }); noise(1000, 6000, 0.2, { vol: 0.03 }); },
+    lapStop() {
+      if (!on()) return;
+      [1046.5, 1318.5, 1568].forEach((f, i) => voice(f, f, i === 2 ? 0.35 : 0.1, { type: "square", lp: 3500, vol: 0.035, att: 0.003, at: i * 0.08, ech: i === 2 ? 0.4 : 0, pan: -0.4 + i * 0.4 }));
+      bell(2093, 0.16, 0.03, 0, 0.5);
+    },
+    // a critical fault appears: an urgent pulsing two-tone, at most every 20 s
     alarm() {
       const now = Date.now(); if (now - lastAlarm < 20000 || !on()) return; lastAlarm = now;
-      for (let i = 0; i < 3; i++) { tone(960, 960, 0.16, { type: "square", vol: 0.05, at: i * 0.36, lp: 3500 }); tone(720, 720, 0.16, { type: "square", vol: 0.05, at: i * 0.36 + 0.18, lp: 3500 }); }
+      for (let i = 0; i < 3; i++) {
+        voice(880, 880, 0.15, { type: "sawtooth", n: 2, spread: 15, lp: 2500, q: 8, vol: 0.045, att: 0.005, at: i * 0.36, pan: -0.5, ech: 0.2 });
+        voice(660, 660, 0.15, { type: "sawtooth", n: 2, spread: 15, lp: 2500, q: 8, vol: 0.045, att: 0.005, at: i * 0.36 + 0.18, pan: 0.5, ech: 0.2 });
+        voice(70, 50, 0.15, { at: i * 0.36, vol: 0.1, att: 0.005 });
+      }
     },
   };
 })();
@@ -1353,5 +1441,3 @@ $("btnDemo").click();
 <script src="hud.js"></script>
 <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.min.js" } }</script>
 <script type="module" src="kart3d.js"></script>
-
-</html>
