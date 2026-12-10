@@ -1,9 +1,9 @@
-// kart3d.js : the 3D VOLTA kart that fills the Drive screen.
-// model/volta.glb is the team website's model split into its CAD parts by ../model-build.mjs,
-// one mesh per material (body, frame, rim, tyre, caliper, seat, metal), straightened and scaled to the frame below, with the
-// steering wheel moved to the right-hand seat. The kart is painted like the real one (matte charcoal, gunmetal tubes, red calipers,
-// PARCO decals) and tints part zones by live state.
-// Tap the kart: one smooth camera move into the driver's seat and onto the dash screen, then "kartopen" (the dashboard opens).
+// kart3d.js : the 3D VOLTA buggy that fills the Drive screen.
+// model/volta.glb is the team's final EV buggy (EV_Buggy_Atom_Style.blend), exported by ../model-tools/export_app.py: one mesh per
+// compartment and Blender material, named "compartment|material" (e.g. "wheelFL|M_Tyre"), in the frame below.
+// "Blender" paint uses the Blender materials (red frame, matte black body); "App" paint keeps the PARCO look (charcoal body,
+// gunmetal frame). Both carry the PARCO decals, and compartments glow by live state.
+// Tap the kart: one smooth camera move into the driver's seat and onto the screen on the steering wheel, then "kartopen" (the dashboard opens).
 // Press and hold half a second: the camera glides to the default angle, then the kart splits into compartments; hold again to glide
 // back and reassemble. Tapping a compartment fires "kartpart" with its part name.
 // Graphics quality (localStorage "gfx"): auto | high | balanced | smooth | off. Auto starts at High on capable devices and steps down
@@ -23,7 +23,8 @@ import { GTAOPass } from "./vendor/three/addons/postprocessing/GTAOPass.js";
 import { OutputPass } from "./vendor/three/addons/postprocessing/OutputPass.js";
 
 // ---- model frame: x = side (+x is the driver's LEFT), y = rear (nose at y = -1.5), z = up, ground at z = -0.487 ----
-// Wheels at x = +-0.645, y = -0.87 (front) / +1.08 (rear), radius ~0.25. Seats span y = -0.02 (front) to 0.60 (backs), at x = +-0.2.
+// Wheels at x = +-0.675, y = -0.894 (front) / +1.167 (rear), z = -0.186, radius 0.30. Seats span y = 0.10 to 0.90 at x = +-0.29;
+// the driver sits on the right (x < 0). Positions come from model-tools/anchors.json.
 const GROUND = -0.487;
 
 // ---- graphics levels ----
@@ -39,54 +40,51 @@ const blenderLook = lsGet("paint") === "blender";
 const capable = (navigator.deviceMemory || 8) >= 6 && (navigator.hardwareConcurrency || 8) >= 6;
 const startLevel = pref === "auto" ? (capable ? "high" : "balanced") : pref;
 
-// ---- parts the website model does not have, drawn here where the team's layout puts them ----
-// Battery T (team drawing): the crossbar stands upright right behind the seat backs, almost the full width; the stem runs forward,
-// low, between the two seats and out past their front edge.
-const PACK = { BAR: { w: 0.6, y0: 0.64, y1: 0.78, z0: -0.44, z1: -0.14 }, STEM: { w: 0.1, y0: -0.5, y1: 0.64, z0: -0.44, z1: -0.24 } };   // drawn smaller than the real pack so it sits in proportion
-// Motor controller: on the rear face of the battery crossbar. Motor: across the rear. Cooling: radiator and fan above the motor at the very back.
-const CTRL = { y: 0.815, z: -0.2 }, MOTOR = { y: 1.0, z: -0.24 }, RAD = { y: 1.15, z: 0.0 };
-
-// Part zones as boxes [xmin, ymin, zmin, xmax, ymax, zmax] on |x| (mirrored left/right), used for state tints and highlights
-const ZONES = {
-  brakes:     [[0.62, -1.01, -0.38, 0.74, -0.72, -0.10], [0.62, 0.94, -0.38, 0.74, 1.23, -0.10]],
-  tyres:      [[0.48, -1.12, -0.50, 0.80, -0.61, 0.05], [0.48, 0.82, -0.50, 0.80, 1.33, 0.05]],
-  headlights: [[0.00, -1.52, -0.32, 0.32, -1.18, 0.05]],
-  rearlights: [[0.00, 1.25, -0.45, 0.50, 1.33, 0.15]],
-  motor:      [[0.00, 0.87, -0.37, 0.15, 1.13, -0.11]],
-  inverter:   [[0.00, 0.785, -0.32, 0.18, 0.88, -0.08]],
-  battery:    [[0.00, 0.61, -0.45, 0.41, 0.81, 0.05], [0.00, -0.56, -0.45, 0.08, 0.62, -0.15]],
-  cooling:    [[0.00, 1.09, -0.14, 0.23, 1.24, 0.14]],
-  driver:     [[0.00, -0.04, -0.30, 0.46, 0.62, 0.40]],
+// ---- materials: the Blender file's, by name: [linear colour, metalness, roughness, clearcoat, opacity] ----
+// (procedural ones, like carbon and brushed aluminium, get a plain colour close to how they render)
+const MATS = {
+  M_Paint_MatteBlack: [[0.006, 0.006, 0.007], 0, 0.36], M_Frame_Red: [[0.3, 0.012, 0.012], 0, 0.28, 0.6],
+  M_Carbon_Gloss: [[0.03, 0.03, 0.033], 0.2, 0.3, 1], M_Mesh_Grille: [[0.02, 0.02, 0.02], 0.8, 0.35], M_Anodised_Black: [[0.02, 0.02, 0.022], 0.9, 0.3],
+  M_Black_Plastic: [[0.015, 0.015, 0.016], 0, 0.45], M_AUX_Box_Black: [[0.008, 0.008, 0.009], 0.2, 0.5], M_Battery_Case: [[0.03, 0.035, 0.04], 0.5, 0.35],
+  M_Alu_Brushed: [[0.78, 0.78, 0.8], 1, 0.35], M_Alu_Brushed_Dark: [[0.25, 0.25, 0.27], 1, 0.38], M_Alu_Cast: [[0.62, 0.63, 0.65], 1, 0.42],
+  M_Steel: [[0.55, 0.55, 0.56], 1, 0.25], M_Steel_Zinc: [[0.62, 0.62, 0.64], 1, 0.33], M_DarkMetal: [[0.08, 0.08, 0.085], 1, 0.38],
+  M_Chrome: [[0.9, 0.9, 0.92], 1, 0.06], M_Mirror: [[0.95, 0.95, 0.95], 1, 0.02], M_Gold_Anod: [[0.8, 0.55, 0.15], 1, 0.28],
+  M_Brake_Disc: [[0.45, 0.45, 0.46], 1, 0.42], M_Caliper_Red: [[0.55, 0.01, 0.01], 0, 0.25, 1], M_Spring_Yellow: [[0.85, 0.55, 0.01], 0, 0.25, 0.8],
+  M_Rim_GlossBlack: [[0.012, 0.012, 0.013], 0.3, 0.18, 1], M_Rim_Lip_Machined: [[0.8, 0.8, 0.82], 1, 0.35], M_Tyre: [[0.018, 0.018, 0.019], 0, 0.85],
+  M_Rubber: [[0.02, 0.02, 0.02], 0, 0.75], M_Seat_Fabric: [[0.022, 0.022, 0.024], 0, 0.9], M_Leather_Black: [[0.02, 0.02, 0.021], 0, 0.55],
+  M_HV_Orange: [[0.95, 0.3, 0.01], 0, 0.4, 0.3], M_Label_White: [[0.8, 0.8, 0.8], 0, 0.5], M_Switch_Red: [[0.6, 0.01, 0.01], 0, 0.3, 0.5],
+  M_Gauge_Face: [[0.01, 0.01, 0.01], 0, 0.6], M_Glass_Clear: [[1, 1, 1], 0, 0.02, 0, 0.12],
+  M_Lens_Red: [[0.6, 0, 0], 0, 0.05, 0, 0.7], M_Lens_Amber: [[0.9, 0.35, 0], 0, 0.05, 0, 0.7],
 };
+// glowing ones: [linear colour, intensity] (the headlamp LEDs follow the lamp setting)
+const GLOW = {
+  M_LED_White: [[0.85, 0.92, 1], 3], M_LED_Halo: [[0.9, 0.95, 1], 2], M_LED_Red: [[1, 0.02, 0.01], 2.5], M_LED_Red_Tail: [[1, 0.02, 0.01], 1.5],
+  M_LED_Amber: [[1, 0.4, 0], 1.5], M_LED_Green: [[0.1, 1, 0.2], 1.5], M_LED_Blue: [[0.2, 0.5, 1], 1.5],
+  M_Gauge_Marks: [[0.95, 0.95, 0.9], 1.2], M_Gauge_Needle: [[1, 0.25, 0.02], 2], M_Screen: [[0.15, 0.45, 1], 1],
+};
+// App paint: the PARCO look on the body and the frame (sRGB colours)
+const APP_PAINT = { M_Paint_MatteBlack: { color: 0x24272b, metalness: 0.3, roughness: 0.48, coat: 0.45 }, M_Frame_Red: { color: 0x4a4e54, metalness: 0.85, roughness: 0.3, coat: 0 } };
+
+// ---- compartments: each moves out along its own offset when the kart splits ----
 const VIEWS = { all: [0.8, -1.1, 0.5], battery: [0.9, -0.9, 1.0], motor: [0.7, 1.3, 0.75], inverter: [0.6, 1.3, 0.9], cooling: [0.7, 1.4, 0.9],
   brakes: [1.25, -0.55, 0.15], tyres: [1.2, -0.8, 0.3], headlights: [0.3, -1.3, 0.3], rearlights: [0.45, 1.35, 0.45], driver: [-0.4, -0.5, 1.2] };
 
-// ---- compartments: every model triangle is sorted into one by where it sits; each moves out along its own offset when the kart splits ----
-const WHEELS = [[1, -0.866, "FR"], [-1, -0.866, "FL"], [1, 1.085, "RR"], [-1, 1.085, "RL"]];
-function compOf(x, y, z, cls) {
-  if (cls === "seat") return "driver";
-  for (const [sx, wy, id] of WHEELS) if (Math.sign(x) === sx && Math.abs(x) > 0.45 && Math.hypot(y - wy, z + 0.235) < 0.34) return "wheel" + id;
-  const ax = Math.abs(x);
-  if (y < -1.18 && ax < 0.32) return "headlights";
-  if (y > 1.25 && z < 0.15 && ax < 0.5) return "rearlights";
-  return "chassis";
-}
-// split offsets: wheels out to the sides, nose forward, tail back, inner parts lifted to different heights so nothing overlaps
+// split offsets: wheels out to the sides (FL = front left, on +x), lights forward and back, inner parts lifted to different heights
 const COMPS = {
-  wheelFR: { part: "tyres", off: [0.46, -0.18, 0] }, wheelFL: { part: "tyres", off: [-0.46, -0.18, 0] },
-  wheelRR: { part: "tyres", off: [0.46, 0.18, 0] }, wheelRL: { part: "tyres", off: [-0.46, 0.18, 0] },
-  battery: { part: "battery", off: [0, -0.2, 0.55] },
-  headlights: { part: "headlights", off: [0, -0.52, 0.04] }, rearlights: { part: "rearlights", off: [0, 0.72, 0.02] },
-  driver: { part: "driver", off: [0, -0.35, 0.3] }, controller: { part: "inverter", off: [0, 0.22, 0.75] },
-  motor: { part: "motor", off: [0, 0.5, 0.18] }, cooling: { part: "cooling", off: [0, 0.55, 0.62] },
+  wheelFL: { part: "tyres", off: [0.46, -0.18, 0] }, wheelFR: { part: "tyres", off: [-0.46, -0.18, 0] },
+  wheelRL: { part: "tyres", off: [0.46, 0.18, 0] }, wheelRR: { part: "tyres", off: [-0.46, 0.18, 0] },
+  battery: { part: "battery", off: [0, 0, 0.62] },
+  headlights: { part: "headlights", off: [0, -0.45, 0.05] }, rearlights: { part: "rearlights", off: [0, 0.5, 0.05] },
+  driver: { part: "driver", off: [0, -0.2, 0.35] }, controller: { part: "inverter", off: [0, 0.3, 0.82] },
+  motor: { part: "motor", off: [0, 0.45, 0.3] }, cooling: { part: "cooling", off: [0, 0.15, 0.52] },
   chassis: { part: null, off: [0, 0, 0] },
 };
 // labels only on parts you cannot tell by looking; the rest stay tappable without a label
 const LABELS = [["battery", "Battery", "battery"], ["inverter", "Motor controller", "controller"], ["motor", "Motor", "motor"], ["cooling", "Cooling", "cooling"]];
 const PART_COMP = { battery: "battery", inverter: "controller", motor: "motor", cooling: "cooling", driver: "driver", headlights: "headlights",
-  rearlights: "rearlights", tyres: "wheelFR", brakes: "wheelFR" };
+  rearlights: "rearlights", tyres: "wheelFL", brakes: "wheelFL" };
+const PARTS = ["tyres", "brakes", "headlights", "rearlights", "motor", "inverter", "battery", "cooling", "driver"];
 const COL = { cool: new THREE.Color(0x5ac8fa), ok: new THREE.Color(0x30d158), warn: new THREE.Color(0xffd60a), crit: new THREE.Color(0xff3b30), sel: new THREE.Color(0xff8a1f) };
-const MAXB = 14;
 
 const host = document.getElementById("stage3d");
 const wrap = host && host.closest(".kartwrap");
@@ -107,7 +105,6 @@ const sideTex = () => decal(1024, 380, (g, w, h) => {
   word(g, w * 0.47, h * 0.52, 190);
 });
 const fenderTex = () => decal(512, 160, (g, w, h) => { g.clearRect(0, 0, w, h); word(g, w / 2, h / 2, 120); });
-const wingTex = () => decal(1024, 256, (g, w, h) => { g.clearRect(0, 0, w, h); word(g, w / 2, h / 2, 170, true); });
 
 function start(levelName) {
   let L = LEVELS[levelName];
@@ -148,7 +145,7 @@ function start(levelName) {
   const setSens = v => { const k = SENS[v] || SENS.medium; controls.rotateSpeed = k; controls.zoomSpeed = 0.5 + k / 2; };
   setSens(lsGet("sens"));
   controls.minPolarAngle = 0.15; controls.maxPolarAngle = 1.5;
-  controls.target.set(0, 0.05, -0.2);
+  controls.target.set(0, 0.05, -0.12);
   controls.addEventListener("change", () => need = true);
 
   // floor: real shadow from the key light, plus a soft contact blur under the kart
@@ -175,159 +172,93 @@ function start(levelName) {
   }
   setupComposer();
 
-  // headlamps: the lamps themselves glow (no beams); brighter with a soft halo when the lamp setting is On
-  const glowMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6, transparent: true, opacity: 0, depthWrite: false });
+  // headlamps: the LED rings in the model glow by the lamp setting, with a soft halo in front of each lamp when it is On
   const haloMat = new THREE.MeshBasicMaterial({ color: 0xfff4d6, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
   const lamps = new THREE.Group();
-  for (const sx of [-1, 1]) {
-    const g = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), glowMat); g.position.set(0.13 * sx, -1.36, -0.15); lamps.add(g);
-    const h = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), haloMat); h.position.copy(g.position); lamps.add(h);
-  }
+  for (const sx of [-1, 1]) { const h = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), haloMat); h.position.set(0.297 * sx, -1.33, 0.064); lamps.add(h); }
 
-  // ---- materials (colours from the kart photo) ----
-  const Body = L.physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
-  const M = {
-    body:    new Body({ color: 0x24272b, metalness: 0.3, roughness: 0.48, ...(L.physical ? { clearcoat: 0.45, clearcoatRoughness: 0.35 } : {}) }),
-    frame:   new THREE.MeshStandardMaterial({ color: 0x4a4e54, metalness: 0.85, roughness: 0.3 }),
-    rim:     new THREE.MeshStandardMaterial({ color: 0x3a3d42, metalness: 0.92, roughness: 0.25 }),
-    tyre:    new THREE.MeshStandardMaterial({ color: 0x141416, metalness: 0.0, roughness: 0.92 }),
-    caliper: new THREE.MeshStandardMaterial({ color: 0xc8161d, metalness: 0.2, roughness: 0.35 }),
-    seat:    new THREE.MeshStandardMaterial({ color: 0x18181a, metalness: 0.0, roughness: 0.85 }),
-    metal:   new THREE.MeshStandardMaterial({ color: 0x8b8f95, metalness: 1.0, roughness: 0.33 }),
-    pack:    new THREE.MeshStandardMaterial({ color: 0x4a4e54, metalness: 0.7, roughness: 0.34 }),
-    alu:     new THREE.MeshStandardMaterial({ color: 0xa9adb3, metalness: 0.9, roughness: 0.42 }),
-    hose:    new THREE.MeshStandardMaterial({ color: 0x17191c, metalness: 0.1, roughness: 0.6 }),
-  };
-  const orange = new THREE.MeshStandardMaterial({ color: 0xff8a1f, metalness: 0.3, roughness: 0.45 });
-  // while split, the chassis (frame and body panels) keeps its colours but turns see-through, so the compartments stand out
-  const seeThrough = new Map();
-  const ghostOf = mat => {
-    if (!seeThrough.has(mat)) { const c = mat.clone(); Object.assign(c, { transparent: true, opacity: 0.32, depthWrite: false });
-      c.onBeforeCompile = mat.onBeforeCompile; seeThrough.set(mat, c); }
-    return seeThrough.get(mat);
-  };
-  for (const m of Object.values(M)) m.side = THREE.DoubleSide;
-
-  // zone uniforms, shared by every material
-  const boxes = [];
-  for (const p of Object.keys(ZONES)) for (const b of ZONES[p]) boxes.push([p, new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])]);
-  const far = new THREE.Vector3(9, 9, 9);
-  const U = {
-    uZMin: { value: boxes.map(b => b[1]).concat(Array(MAXB - boxes.length).fill(far)) },
-    uZMax: { value: boxes.map(b => b[2]).concat(Array(MAXB - boxes.length).fill(far)) },
-    uZCol: { value: Array.from({ length: MAXB }, () => new THREE.Color(0, 0, 0)) },
-    uZStr: { value: new Array(MAXB).fill(0) },
-    uSide: { value: sideTex() }, uWing: { value: wingTex() }, uFender: { value: fenderTex() }, uNose: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) },
-  };
-  for (const [name, mat] of Object.entries(M)) mat.onBeforeCompile = sh => {
+  // ---- materials, made once per Blender material name ----
+  const U = { uSide: { value: sideTex() }, uFender: { value: fenderTex() }, uNose: { value: new THREE.DataTexture(new Uint8Array(4), 1, 1) } };
+  // PARCO decals on the painted body, projected in the shader from the model position
+  const decals = sh => {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vKPos; varying vec3 vKNor;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKPos = position; vKNor = normal;");
     sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>
 varying vec3 vKPos; varying vec3 vKNor;
-uniform vec3 uZMin[${MAXB}]; uniform vec3 uZMax[${MAXB}]; uniform vec3 uZCol[${MAXB}]; uniform float uZStr[${MAXB}];
-uniform sampler2D uSide; uniform sampler2D uWing; uniform sampler2D uFender; uniform sampler2D uNose;
-float kIn(vec3 p, vec3 a, vec3 b) { vec3 d = max(a - p, p - b); return 1.0 - smoothstep(0.0, 0.035, max(max(d.x, d.y), d.z)); }`)
+uniform sampler2D uSide; uniform sampler2D uFender; uniform sampler2D uNose;`)
       .replace("#include <color_fragment>", `#include <color_fragment>
 vec3 kp = vec3(abs(vKPos.x), vKPos.yz); vec3 kn = normalize(vKNor);
-${name === "body" ? `
-// sidepod decal: outer faces, projected along x; mirrored so it reads correctly on both sides
-if (abs(kn.x) > 0.55 && kp.x > 0.5 && kp.y > 0.14 && kp.y < 0.78 && kp.z > -0.33 && kp.z < -0.11) {
-  vec2 uv = vec2((vKPos.y - 0.14) / 0.64, (vKPos.z + 0.33) / 0.22); if (vKPos.x < 0.0) uv.x = 1.0 - uv.x;
+// sidepod logos: outer faces, projected along x; mirrored so they read correctly on both sides
+if (abs(kn.x) > 0.55 && kp.x > 0.62 && vKPos.y > -0.02 && vKPos.y < 0.78 && vKPos.z > -0.21 && vKPos.z < 0.04) {
+  vec2 uv = vec2((vKPos.y + 0.02) / 0.80, (vKPos.z + 0.21) / 0.25); if (vKPos.x < 0.0) uv.x = 1.0 - uv.x;
   vec4 d = texture2D(uSide, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a); }
-// spoiler decal: top of the main plane between the endplates, projected along z, reads from the front
-if (kn.z > 0.6 && kp.x < 0.45 && vKPos.y > 1.185 && vKPos.y < 1.455 && vKPos.z > 0.33) {
-  vec2 uv = vec2((vKPos.x + 0.45) / 0.9, (vKPos.y - 1.185) / 0.27);
-  vec4 d = texture2D(uWing, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a * 0.95); }
-// nose logo (team artwork): top of the nose cone, upright and readable for someone standing in front of the kart
+// nose logo (team artwork): top of the nose, upright and readable for someone standing in front of the kart
 // (their right is +x, "up" on the nose runs away from them towards +y)
-if (kn.z > 0.5 && abs(vKPos.x) < 0.12 && vKPos.y > -1.06 && vKPos.y < -0.884 && vKPos.z > -0.05) {
-  vec2 uv = vec2((vKPos.x + 0.12) / 0.24, (vKPos.y + 1.06) / 0.176);
-  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) { vec4 d = texture2D(uNose, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a); } }
-// mudguard logos: upper faces above each wheel, text running along the mudguard (front to back)
-if (kn.z > 0.45 && kp.x > 0.53 && kp.x < 0.79 && vKPos.z > -0.15) {
-  float wy = vKPos.y < 0.1 ? -0.866 : 1.085;
-  vec2 uv = vec2((wy + 0.15 - vKPos.y) / 0.30, (kp.x - 0.55) / 0.22);
+if (kn.z > 0.5 && abs(vKPos.x) < 0.16 && vKPos.y > -1.2 && vKPos.y < -0.965 && vKPos.z > 0.0) {
+  vec2 uv = vec2((vKPos.x + 0.16) / 0.32, (vKPos.y + 1.2) / 0.235);
+  vec4 d = texture2D(uNose, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a); }
+// rear fender logos: upper faces above the rear wheels, text running along the fender
+if (kn.z > 0.45 && kp.x > 0.59 && kp.x < 0.79 && vKPos.y > 0.9 && vKPos.z > 0.0) {
+  vec2 uv = vec2((1.317 - vKPos.y) / 0.30, (kp.x - 0.59) / 0.20);
   if (vKPos.x < 0.0) uv = vec2(1.0 - uv.x, uv.y);
-  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) { vec4 d = texture2D(uFender, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a); } }` : ""}`)
-      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
-for (int i = 0; i < ${MAXB}; i++) totalEmissiveRadiance += uZCol[i] * uZStr[i] * kIn(kp, uZMin[i], uZMax[i]);`);
+  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) { vec4 d = texture2D(uFender, uv); diffuseColor.rgb = mix(diffuseColor.rgb, d.rgb, d.a); } }`);
   };
   new THREE.TextureLoader().load("parco-nose.png", t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; U.uNose.value = t; need = true; });
+  const baseMats = new Map();
+  function matOf(name) {
+    if (baseMats.has(name)) return baseMats.get(name);
+    let m;
+    if (GLOW[name]) {
+      const [c, k] = GLOW[name];
+      m = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.4, emissive: new THREE.Color().setRGB(...c), emissiveIntensity: k });
+      m.userData.glow = k;
+    } else {
+      const [c, metalness, roughness, coat0 = 0, opacity = 1] = MATS[name] || MATS.M_Black_Plastic;
+      const app = !blenderLook && APP_PAINT[name], coat = app ? app.coat : coat0;
+      const Mat = L.physical && coat ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+      m = new Mat({ color: app ? new THREE.Color(app.color) : new THREE.Color().setRGB(...c), metalness: app ? app.metalness : metalness,
+        roughness: app ? app.roughness : roughness, ...(L.physical && coat ? { clearcoat: coat, clearcoatRoughness: 0.25 } : {}) });
+      if (opacity < 1) Object.assign(m, { transparent: true, opacity, depthWrite: false });
+      if (name === "M_Paint_MatteBlack") { m.onBeforeCompile = decals; m.customProgramCacheKey = () => "paint"; }
+    }
+    m.name = name; m.side = THREE.DoubleSide; baseMats.set(name, m);
+    return m;
+  }
+  // each tintable mesh gets its own copy, so a compartment can glow by live state without lighting up the rest
+  const own = base => { const c = base.clone(); c.onBeforeCompile = base.onBeforeCompile; c.customProgramCacheKey = base.customProgramCacheKey; return c; };
+  // while split, the chassis (frame and body panels) keeps its colours but turns see-through, so the compartments stand out
+  const seeThrough = new Map();
+  const ghostOf = mat => {
+    if (!seeThrough.has(mat)) { const c = own(mat); Object.assign(c, { transparent: true, opacity: Math.min(mat.opacity, 0.32), depthWrite: false }); seeThrough.set(mat, c); }
+    return seeThrough.get(mat);
+  };
 
   let kart = null, need = true, state = null, selected = null, pulse = false, tween = null;
   let split = 0, splitTo = 0, ghosted = false, flight = null, busy = false;  // split: 0 = assembled, 1 = apart
   const comps = {};
   for (const [c, { off }] of Object.entries(COMPS)) { comps[c] = new THREE.Group(); comps[c].userData.off = new THREE.Vector3(...off); }
   comps.headlights.add(lamps);
-  function addPart(g, cls, mat) {                                           // sort a non-indexed geometry's triangles into compartments
-    const P = g.attributes.position.array, N = g.attributes.normal.array, C = g.attributes.color && g.attributes.color.array, n = P.length / 9, which = new Array(n), count = {};
-    for (let t = 0; t < n; t++) {
-      const i = t * 9, z0 = P[i + 2], z1 = P[i + 5], z2 = P[i + 8];
-      // drop the flat floor pan under the seats (1.3 x 1.9 m): it reads as a black slab, worst in the split view
-      if (cls === "body" && Math.max(z0, z1, z2) < -0.3 && Math.min(z0, z1, z2) > -0.35 && Math.max(z0, z1, z2) - Math.min(z0, z1, z2) < 0.006) { which[t] = null; continue; }
-      const c = compOf((P[i] + P[i + 3] + P[i + 6]) / 3, (P[i + 1] + P[i + 4] + P[i + 7]) / 3, (P[i + 2] + P[i + 5] + P[i + 8]) / 3, cls);
-      which[t] = c; count[c] = (count[c] || 0) + 1;
-    }
-    for (const c of Object.keys(count)) {
-      const p = new Float32Array(count[c] * 9), q = new Float32Array(count[c] * 9), r = C && new Float32Array(count[c] * 9); let k = 0;
-      for (let t = 0; t < n; t++) if (which[t] === c) { p.set(P.subarray(t * 9, t * 9 + 9), k); q.set(N.subarray(t * 9, t * 9 + 9), k); if (r) r.set(C.subarray(t * 9, t * 9 + 9), k); k += 9; }
-      const sub = new THREE.BufferGeometry(); sub.setAttribute("position", new THREE.BufferAttribute(p, 3)); sub.setAttribute("normal", new THREE.BufferAttribute(q, 3));
-      if (r) sub.setAttribute("color", new THREE.BufferAttribute(r, 3));
-      const m = new THREE.Mesh(sub, mat); m.castShadow = !!L.shadow; m.receiveShadow = !!L.shadow && cls !== "tyre"; m.userData.mat = mat; m.userData.cls = cls;
-      m.userData.part = cls === "caliper" ? "brakes" : COMPS[c].part; comps[c].add(m);
-    }
-  }
   const floats = a => { const f = new Float32Array(a.count * 3); for (let i = 0; i < a.count; i++) { f[i * 3] = a.getX(i); f[i * 3 + 1] = a.getY(i); f[i * 3 + 2] = a.getZ(i); } return f; };
-  // soft shadows baked in Blender arrive as vertex colours (COLOR_0): each material gets a twin that multiplies them in
-  const baked = new Map();
-  const withAO = (mat, key) => {
-    if (!baked.has(mat)) { const c = mat.clone(); c.vertexColors = true; c.onBeforeCompile = mat.onBeforeCompile; c.customProgramCacheKey = () => key + ":ao"; baked.set(mat, c); }
-    return baked.get(mat);
-  };
-  // app paint leaves the baked shadows out
-  const copyColor = (src, g) => { const c = blenderLook && src.getAttribute("color"); if (c) g.setAttribute("color", new THREE.BufferAttribute(floats(c), 3)); return !!c; };
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  // battery, controller, motor and cooling come from model/parts.glb (made in Blender); if it fails to load, the simple ones below are drawn instead
-  const PART_MODEL = { battery: ["battery", "battery"], inverter: ["controller", "inverter"], motor: ["motor", "motor"], cooling: ["cooling", "cooling"] };
-  function addModelParts(gltf) {
-    const got = new Set(); gltf.scene.updateMatrixWorld(true);
-    gltf.scene.traverse(o => {
-      if (!o.isMesh) return;
-      let p = o; while (p && !PART_MODEL[p.name]) p = p.parent; if (!p) return;
-      const [comp, part] = PART_MODEL[p.name], name = o.material && o.material.name;
-      const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(floats(o.geometry.getAttribute("position")), 3));
-      const nrm = o.geometry.getAttribute("normal"); if (nrm) g.setAttribute("normal", new THREE.BufferAttribute(floats(nrm), 3));
-      const ao = copyColor(o.geometry, g), base = name === "orange" ? orange : M[name] || M.pack, mat = ao ? withAO(base, name) : base;
-      g.setIndex(o.geometry.getIndex()); g.applyMatrix4(o.matrixWorld); if (!nrm) g.computeVertexNormals();
-      const m = new THREE.Mesh(g, mat); m.castShadow = !!L.shadow; m.receiveShadow = !!L.shadow; m.userData.part = part; comps[comp].add(m); got.add(comp);
-    });
-    return got;
-  }
-  // download progress for the launch screen's bar (both files together)
-  const got = {}, onProg = k => e => { if (!e.total) return; got[k] = [e.loaded, e.total]; const v = Object.values(got);
-    window.dispatchEvent(new CustomEvent("kartprogress", { detail: v.reduce((a, b) => a + b[0], 0) / v.reduce((a, b) => a + b[1], 0) })); };
-  Promise.all([loader.loadAsync(L.model, onProg("kart")), loader.loadAsync("model/parts.glb", onProg("parts")).catch(err => { console.warn("parts model unavailable, drawing simple parts:", err); return null; })]).then(([gltf, parts]) => {
+  // download progress for the launch screen's bar
+  const onProg = e => { if (e.total) window.dispatchEvent(new CustomEvent("kartprogress", { detail: e.loaded / e.total })); };
+  loader.loadAsync(L.model, onProg).then(gltf => {
     kart = new THREE.Group(); gltf.scene.updateMatrixWorld(true);
     gltf.scene.traverse(o => {
       if (!o.isMesh) return;
-      const name = (o.material && o.material.name) || o.name;
-      // positions (and normals, in the High model) arrive quantized with a node transform: copy to float and bake the transform
-      let g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(floats(o.geometry.getAttribute("position")), 3));
+      const [c0, n0] = (o.name || "").split("|"), comp = COMPS[c0] ? c0 : "chassis", name = (o.material && o.material.name) || n0;
+      // positions and normals arrive quantized with a node transform: copy to float and bake the transform
+      const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(floats(o.geometry.getAttribute("position")), 3));
       const nrm = o.geometry.getAttribute("normal"); if (nrm) g.setAttribute("normal", new THREE.BufferAttribute(floats(nrm), 3));
-      const mat = copyColor(o.geometry, g) ? withAO(M[name] || M.body, name) : M[name] || M.body;
-      g.setIndex(o.geometry.getIndex()); g.applyMatrix4(o.matrixWorld);
-      g = nrm ? g.toNonIndexed() : toCreasedNormals(g, name === "tyre" || name === "rim" ? 0.9 : 0.6);   // light model: work out the normals here
-      addPart(g, name, mat);
+      g.setIndex(o.geometry.getIndex()); g.applyMatrix4(o.matrixWorld); if (!nrm) g.computeVertexNormals();
+      const base = matOf(name), mat = base.userData.glow ? base : own(base);
+      const m = new THREE.Mesh(g, mat); m.castShadow = !!L.shadow && !mat.transparent; m.receiveShadow = !!L.shadow && name !== "M_Tyre";
+      m.userData.mat = mat; m.userData.cls = name === "M_Seat_Fabric" ? "seat" : name;
+      m.userData.part = comp.startsWith("wheel") && (name === "M_Caliper_Red" || name === "M_Brake_Disc") ? "brakes" : COMPS[comp].part;
+      comps[comp].add(m);
     });
-    // brake discs (not in the model file): plain metal discs inside each wheel
-    const disc = new THREE.CylinderGeometry(0.135, 0.135, 0.022, 48); disc.rotateZ(Math.PI / 2);
-    const discMat = new THREE.MeshStandardMaterial({ color: 0x9a9da2, metalness: 1, roughness: 0.42 });
-    for (const [sx, y, id] of WHEELS) { const d = new THREE.Mesh(disc, discMat); d.position.set(0.685 * sx, y, -0.245); d.userData.part = "brakes"; comps["wheel" + id].add(d); }
-    const got = parts ? addModelParts(parts) : new Set();
-    comps.battery.add(got.has("battery") ? packLabel() : makePack()); comps.controller.add(got.has("controller") ? ctrlPlate() : makeController());
-    if (!got.has("motor")) comps.motor.add(makeMotor()); if (!got.has("cooling")) comps.cooling.add(makeCooling());
-    comps.chassis.add(makeDash());
+    comps.chassis.add(makeScreen());
     for (const g of Object.values(comps)) { g.userData.centre = new THREE.Box3().setFromObject(g).getCenter(new THREE.Vector3()); kart.add(g); }
     scene.add(kart);
     wrap.classList.add("has3d");
@@ -335,101 +266,29 @@ for (int i = 0; i < ${MAXB}; i++) totalEmissiveRadiance += uZCol[i] * uZStr[i] *
     view("all", true); applyState(); need = true;
   }, err => { console.warn("3D kart unavailable, keeping the top view:", err); renderer.domElement.remove(); window.dispatchEvent(new Event("kartready")); });
 
-  const tagger = (g, part) => (m, shadow = true) => { m.castShadow = shadow && !!L.shadow; m.receiveShadow = !!L.shadow; m.userData.part = part; g.add(m); return m; };
-  // battery: an upright crossbar behind the seat backs and a low stem between the seats, with an orange HV band and a label on top
-  function makePack() {
-    const g = new THREE.Group(), add = tagger(g, "battery");
-    for (const { w, y0, y1, z0, z1 } of [PACK.BAR, PACK.STEM]) {
-      const ln = y1 - y0, yc = (y0 + y1) / 2;
-      add(new THREE.Mesh(new THREE.BoxGeometry(w, ln, z1 - z0).translate(0, yc, (z0 + z1) / 2), M.pack));
-      add(new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, ln + 0.02, 0.016).translate(0, yc, z1 - 0.012), orange));   // orange rim
-    }
-    for (let i = 0; i < 10; i++) add(new THREE.Mesh(new THREE.BoxGeometry(PACK.STEM.w - 0.04, 0.07, 0.01).translate(0, PACK.STEM.y0 + 0.07 + i * 0.105, PACK.STEM.z1 + 0.005), M.pack));
-    g.add(packLabel());
-    return g;
-  }
-  function packLabel() {                                                    // HV label on top of the crossbar
-    const B = PACK.BAR, tex = decal(512, 256, (c, W, H) => {
-      c.fillStyle = "rgba(20,22,25,.92)"; c.beginPath(); c.roundRect(6, 6, W - 12, H - 12, 22); c.fill();
-      c.strokeStyle = "#ff8a1f"; c.lineWidth = 6; c.stroke();
-      c.fillStyle = "#ffd60a"; c.beginPath(); c.moveTo(70, 60); c.lineTo(120, 150); c.lineTo(20, 150); c.closePath(); c.fill();
-      c.fillStyle = "#111"; c.font = "800 64px Inter, Arial, sans-serif"; c.textAlign = "center"; c.fillText("!", 70, 140);
-      c.textAlign = "left"; c.fillStyle = "#fff"; c.font = "800 66px Inter, Arial, sans-serif"; c.fillText("HV 336 V", 145, 112);
-      c.fillStyle = "#a3a7ae"; c.font = "600 38px Inter, Arial, sans-serif"; c.fillText("LiFePO4 battery", 145, 168);
-    });
-    const lid = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.12), new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false }));
-    lid.position.set(0, (B.y0 + B.y1) / 2, B.z1 + 0.002); lid.userData.part = "battery";
-    return lid;
-  }
-  // motor: a PMSM can across the rear, with lighter end caps and an orange HV lead
-  function makeMotor() {
-    const g = new THREE.Group(), add = tagger(g, "motor");
-    const can = new THREE.CylinderGeometry(0.12, 0.12, 0.24, 48); can.rotateZ(Math.PI / 2); can.translate(0, MOTOR.y, MOTOR.z); add(new THREE.Mesh(can, M.pack));
-    for (const sx of [-1, 1]) { const cap = new THREE.CylinderGeometry(0.1, 0.1, 0.03, 48); cap.rotateZ(Math.PI / 2); cap.translate(0.135 * sx, MOTOR.y, MOTOR.z); add(new THREE.Mesh(cap, M.metal)); }
-    for (let i = 0; i < 6; i++) { const fin = new THREE.TorusGeometry(0.121, 0.006, 8, 48); fin.rotateY(Math.PI / 2); fin.translate(-0.09 + i * 0.036, MOTOR.y, MOTOR.z); add(new THREE.Mesh(fin, M.metal)); }
-    const lead = new THREE.CylinderGeometry(0.014, 0.014, 0.16, 12); lead.translate(0, MOTOR.y - 0.1, MOTOR.z + 0.12); lead.rotateX(0.5); add(new THREE.Mesh(lead, orange));
-    return g;
-  }
-  // motor controller: a finned box on the rear face of the battery crossbar, with a small plate facing the back
-  function makeController() {
-    const g = new THREE.Group(), add = tagger(g, "inverter");
-    add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.05, 0.24).translate(0, CTRL.y, CTRL.z), M.pack));
-    for (let i = 0; i < 8; i++) add(new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.03, 0.13).translate(-0.126 + i * 0.036, CTRL.y + 0.04, CTRL.z - 0.05), M.metal));   // fins, lower rear face
-    g.add(ctrlPlate());
-    return g;
-  }
-  function ctrlPlate() {                                                    // name plate on the controller's upper rear face
-    const tex = decal(256, 96, (c, W, H) => { c.fillStyle = "rgba(20,22,25,.95)"; c.beginPath(); c.roundRect(4, 4, W - 8, H - 8, 14); c.fill();
-      c.strokeStyle = "#ff8a1f"; c.lineWidth = 4; c.stroke(); c.fillStyle = "#fff"; c.font = "800 34px Inter, Arial, sans-serif"; c.textAlign = "center"; c.fillText("INVERTER", W / 2, 46);
-      c.fillStyle = "#a3a7ae"; c.font = "600 22px Inter, Arial, sans-serif"; c.fillText("STM32 · 3-phase", W / 2, 76); });
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.06), new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false }));
-    plate.position.set(0, CTRL.y + 0.026, CTRL.z + 0.07); plate.up.set(0, 0, 1); plate.lookAt(0, CTRL.y + 1, CTRL.z + 0.07);   // upper rear face, upright
-    plate.userData.part = "inverter";
-    return plate;
-  }
-  // active cooling: radiator with an electric fan on its rear face, header tanks, a pump and hoses to the motor and the controller
-  function makeCooling() {
-    const g = new THREE.Group(), add = tagger(g, "cooling");
-    const tilt = new THREE.Matrix4().makeRotationX(-0.25), at = (geo, x, y, z) => geo.applyMatrix4(tilt).translate(x, y, z);
-    const finTex = decal(256, 128, (c, W, H) => { c.fillStyle = "#8d9197"; c.fillRect(0, 0, W, H); c.strokeStyle = "#5e6268"; c.lineWidth = 2;
-      for (let x = 0; x < W; x += 6) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); } });
-    finTex.colorSpace = THREE.SRGBColorSpace;
-    const core = new THREE.MeshStandardMaterial({ map: finTex, metalness: 0.8, roughness: 0.5 });
-    add(new THREE.Mesh(at(new THREE.BoxGeometry(0.4, 0.04, 0.2), 0, RAD.y, RAD.z), core));
-    for (const dz of [-0.115, 0.115]) add(new THREE.Mesh(at(new THREE.BoxGeometry(0.42, 0.05, 0.03).translate(0, 0, dz), 0, RAD.y, RAD.z), M.alu));   // header tanks
-    // fan: shroud ring, seven blades, hub
-    const fan = new THREE.Group();
-    fan.add(new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.008, 10, 48), M.hose));
-    for (let i = 0; i < 7; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.004, 0.022), M.hose); b.position.set(Math.cos(i / 7 * 6.283) * 0.042, 0, Math.sin(i / 7 * 6.283) * 0.042);
-      b.rotation.set(0, -i / 7 * 6.283, 0.35); fan.add(b); }
-    const hub = new THREE.CylinderGeometry(0.02, 0.02, 0.02, 24); fan.add(new THREE.Mesh(hub, orange));
-    fan.rotation.x = Math.PI / 2 - 0.25; fan.position.set(0, RAD.y + 0.035, RAD.z - 0.008);
-    fan.traverse(o => { if (o.isMesh) { o.castShadow = !!L.shadow; o.userData.part = "cooling"; } }); g.add(fan);
-    // pump and hoses (tubes along smooth curves)
-    add(new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.07, 24).rotateZ(Math.PI / 2).translate(0.17, 1.05, -0.1), M.alu));
-    const hose = pts => add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p))), 40, 0.013, 10), M.hose));
-    hose([[0.21, RAD.y, RAD.z - 0.11], [0.2, 1.08, -0.1], [0.17, 1.05, -0.1]]);                              // radiator -> pump
-    hose([[0.13, 1.05, -0.1], [0.08, 1.02, -0.11], [0.04, MOTOR.y, MOTOR.z + 0.12]]);                         // pump -> motor jacket
-    hose([[-0.21, RAD.y, RAD.z + 0.1], [-0.18, 1.0, 0.06], [-0.12, CTRL.y + 0.05, CTRL.z + 0.06]]);            // radiator -> controller cold plate
-    return g;
-  }
-  // driver's screen on the flap right above the steering wheel (right-hand seat: the driver sits on the right in Pakistan); the tap transition flies into it
-  const EYE = new THREE.Vector3(-0.2, 0.2, 0.42), DASH = new THREE.Vector3(-0.198, -0.268, 0.192);
-  function makeDash() {
-    const tex = decal(512, 320, (c, W, H) => {
+  // driver's screen on the steering wheel (right-hand seat: the driver sits on the right in Pakistan), in the open upper half of the
+  // wheel, facing the driver; the tap transition flies into it. WHEEL = rim centre and the wheel's facing direction (anchors.json).
+  const WHEEL = { c: new THREE.Vector3(-0.2877, 0.0013, 0.1915), n: new THREE.Vector3(0.052, 0.994, 0.0962).normalize() };
+  const WUP = new THREE.Vector3(0, 0, 1).addScaledVector(WHEEL.n, -WHEEL.n.z).normalize();           // "up" in the wheel's plane
+  const DASH = WHEEL.c.clone().addScaledVector(WHEEL.n, 0.045).addScaledVector(WUP, 0.068);
+  const EYE = new THREE.Vector3(-0.288, 0.62, 0.47);
+  function makeScreen() {
+    const tex = decal(512, 300, (c, W, H) => {
       c.fillStyle = "#121417"; c.fillRect(0, 0, W, H); c.strokeStyle = "#ff8a1f"; c.lineWidth = 6; c.strokeRect(8, 8, W - 16, H - 16);
-      c.lineWidth = 14; c.strokeStyle = "#24272b"; c.beginPath(); c.arc(W / 2, 200, 120, Math.PI * 1.1, Math.PI * 1.9); c.stroke();
-      c.strokeStyle = "#ff8a1f"; c.beginPath(); c.arc(W / 2, 200, 120, Math.PI * 1.1, Math.PI * 1.55); c.stroke();
-      c.fillStyle = "#ffffff"; c.font = "800 60px Inter, Arial, sans-serif"; c.textAlign = "center"; c.fillText("VOLTA", W / 2, 222);
-      c.fillStyle = "#2fbf4a"; c.font = "600 22px Inter, Arial, sans-serif"; c.fillText("DRIVER DISPLAY", W / 2, 262);
+      c.lineWidth = 14; c.strokeStyle = "#24272b"; c.beginPath(); c.arc(W / 2, 190, 115, Math.PI * 1.1, Math.PI * 1.9); c.stroke();
+      c.strokeStyle = "#ff8a1f"; c.beginPath(); c.arc(W / 2, 190, 115, Math.PI * 1.1, Math.PI * 1.55); c.stroke();
+      c.fillStyle = "#ffffff"; c.font = "800 60px Inter, Arial, sans-serif"; c.textAlign = "center"; c.fillText("VOLTA", W / 2, 210);
+      c.fillStyle = "#2fbf4a"; c.font = "600 22px Inter, Arial, sans-serif"; c.fillText("DRIVER DISPLAY", W / 2, 250);
     });
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.05), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
-    m.position.copy(DASH); m.up.set(0, 0, 1); m.lookAt(DASH.x, DASH.y + 1, DASH.z);   // upright, facing the driver
-    return m;
+    const g = new THREE.Group();
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.124, 0.076, 0.012), matOf("M_Carbon_Gloss")); bezel.position.z = -0.007; g.add(bezel);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.0645), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false })); g.add(m);
+    g.position.copy(DASH); g.up.copy(WUP); g.lookAt(DASH.clone().add(WHEEL.n));                       // upright in the wheel's plane, facing the driver
+    return g;
   }
 
   // ---- framing: fit the kart inside #carSafe (the space the overlay gauges leave) ----
-  const HOME = new THREE.Vector3(0, 0.05, -0.2);
+  const HOME = new THREE.Vector3(0, 0.05, -0.12);
   let safe = { w: 1, h: 1 };
   function resize() {
     const w = host.clientWidth, h = host.clientHeight; if (!w || !h) return;
@@ -464,17 +323,24 @@ for (int i = 0; i < ${MAXB}; i++) totalEmissiveRadiance += uZCol[i] * uZStr[i] *
   function applyState(t = 0) {
     if (!kart) return;
     pulse = false;
-    boxes.forEach(([p], i) => {
+    const tint = {};
+    for (const p of PARTS) {
       const z = state && state[p] || {}, sel = selected === p;
       let col = COL.sel, str = 0;
       if (z.sev === "crit") { col = COL.crit; str = reduceMotion ? 1.1 : 0.7 + 0.5 * Math.sin(t / 160); pulse = true; }
       else if (z.sev === "warn") { col = COL.warn; str = 0.7; }
       else if (Number.isFinite(z.temp) && z.temp > 0.5) { col = tempCol(Math.min(1, z.temp)); str = 0.12 + 0.5 * (Math.min(1, z.temp) - 0.5); }   // only warm parts glow
       if (sel) { if (!str) col = COL.sel; str = Math.max(str, 0.5) + 0.2; }
-      U.uZCol.value[i].copy(col); U.uZStr.value[i] = str;
-    });
-    const on = state && state.lamp === 1, auto = state && state.lamp === 0;
-    glowMat.opacity = on ? 1 : auto ? 0.35 : 0.08; haloMat.opacity = on ? 0.28 : 0;
+      tint[p] = [col, str];
+    }
+    for (const g of Object.values(comps)) for (const m of g.children) {
+      const tn = m.userData.part && tint[m.userData.part], mat = m.userData.mat;
+      if (!tn || !mat || mat.userData.glow) continue;
+      mat.emissive.copy(tn[0]); mat.emissiveIntensity = tn[1];
+    }
+    const on = state && state.lamp === 1, auto = state && state.lamp === 0, lamp = on ? 1 : auto ? 0.4 : 0.06;
+    for (const n of ["M_LED_White", "M_LED_Halo"]) { const m = baseMats.get(n); if (m) m.emissiveIntensity = m.userData.glow * lamp; }
+    haloMat.opacity = on ? 0.28 : 0;
     need = true;
   }
 
@@ -585,7 +451,7 @@ for (int i = 0; i < ${MAXB}; i++) totalEmissiveRadiance += uZCol[i] * uZStr[i] *
     const r = renderer.domElement.getBoundingClientRect();
     ndc.set((e.clientX - r.left) / r.width * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    return ray.intersectObject(kart, true).filter(h => h.object.visible && h.object.isMesh && h.object.material !== glowMat && h.object.material !== haloMat);
+    return ray.intersectObject(kart, true).filter(h => h.object.visible && h.object.isMesh && h.object.material !== haloMat);
   }
   const cancelHold = () => { clearTimeout(holdTimer); ring.hidden = true; };
   renderer.domElement.addEventListener("contextmenu", e => e.preventDefault());   // no long-press menu on phones
@@ -613,7 +479,7 @@ for (int i = 0; i < ${MAXB}; i++) totalEmissiveRadiance += uZCol[i] * uZStr[i] *
   function driverView() {
     if (reduceMotion) { window.dispatchEvent(new CustomEvent("kartopen")); return; }
     tween = null;
-    const p0 = camera.position.clone(), p3 = DASH.clone().add(new THREE.Vector3(0, 0.12, 0.012));
+    const p0 = camera.position.clone(), p3 = DASH.clone().addScaledVector(WHEEL.n, 0.17);
     const p1 = EYE.clone().add(new THREE.Vector3(0, 0.45, 0.95)), p2 = EYE.clone();
     flight = { t0: performance.now(), dur: 760, p0, p1, p2, p3, tFrom: controls.target.clone(), opened: false };
     wrap.classList.add("flying"); window.dispatchEvent(new CustomEvent("kartopening"));
