@@ -53,7 +53,7 @@ const MATS = {
   M_Rim_GlossBlack: [[0.012, 0.012, 0.013], 0.3, 0.18, 1], M_Rim_Lip_Machined: [[0.8, 0.8, 0.82], 1, 0.35], M_Tyre: [[0.018, 0.018, 0.019], 0, 0.85],
   M_Rubber: [[0.02, 0.02, 0.02], 0, 0.75], M_Seat_Fabric: [[0.022, 0.022, 0.024], 0, 0.9], M_Leather_Black: [[0.02, 0.02, 0.021], 0, 0.55],
   M_HV_Orange: [[0.95, 0.3, 0.01], 0, 0.4, 0.3], M_Label_White: [[0.8, 0.8, 0.8], 0, 0.5], M_Switch_Red: [[0.6, 0.01, 0.01], 0, 0.3, 0.5],
-  M_Gauge_Face: [[0.01, 0.01, 0.01], 0, 0.6], M_Susp_Black: [[0.012, 0.012, 0.013], 0.45, 0.32, 0.5], M_Glass_Clear: [[1, 1, 1], 0, 0.02, 0, 0.12],
+  M_Gauge_Face: [[0.01, 0.01, 0.01], 0, 0.6], M_Susp_Black: [[0.014, 0.014, 0.015], 0.2, 0.62], M_Glass_Clear: [[1, 1, 1], 0, 0.02, 0, 0.12],
   M_Lens_Red: [[0.6, 0, 0], 0, 0.05, 0, 0.7], M_Lens_Amber: [[0.9, 0.35, 0], 0, 0.05, 0, 0.7],
 };
 // glowing ones: [linear colour, intensity] (the headlamp LEDs follow the lamp setting)
