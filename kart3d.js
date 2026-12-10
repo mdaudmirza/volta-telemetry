@@ -53,7 +53,7 @@ const MATS = {
   M_Rim_GlossBlack: [[0.012, 0.012, 0.013], 0.3, 0.18, 1], M_Rim_Lip_Machined: [[0.8, 0.8, 0.82], 1, 0.35], M_Tyre: [[0.018, 0.018, 0.019], 0, 0.85],
   M_Rubber: [[0.02, 0.02, 0.02], 0, 0.75], M_Seat_Fabric: [[0.022, 0.022, 0.024], 0, 0.9], M_Leather_Black: [[0.02, 0.02, 0.021], 0, 0.55],
   M_HV_Orange: [[0.95, 0.3, 0.01], 0, 0.4, 0.3], M_Label_White: [[0.8, 0.8, 0.8], 0, 0.5], M_Switch_Red: [[0.6, 0.01, 0.01], 0, 0.3, 0.5],
-  M_Gauge_Face: [[0.01, 0.01, 0.01], 0, 0.6], M_Glass_Clear: [[1, 1, 1], 0, 0.02, 0, 0.12],
+  M_Gauge_Face: [[0.01, 0.01, 0.01], 0, 0.6], M_Susp_Black: [[0.012, 0.012, 0.013], 0.45, 0.32, 0.5], M_Glass_Clear: [[1, 1, 1], 0, 0.02, 0, 0.12],
   M_Lens_Red: [[0.6, 0, 0], 0, 0.05, 0, 0.7], M_Lens_Amber: [[0.9, 0.35, 0], 0, 0.05, 0, 0.7],
 };
 // glowing ones: [linear colour, intensity] (the headlamp LEDs follow the lamp setting)
@@ -121,20 +121,23 @@ function start(levelName) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.03).texture;
   scene.environmentIntensity = 0.6;
-  // Blender paint: the studio light the Blender renders use (Poly Haven studio_small_01, CC0); the room above stays if it fails to load
-  if (blenderLook) new RGBELoader().load("env/studio.hdr", t => {
+  // both paints: the studio light the Blender renders use (Poly Haven studio_small_01, CC0), so the gloss black body, carbon and
+  // chrome pick up real softbox reflections; the room above stays if it fails to load
+  new RGBELoader().load("env/studio.hdr", t => {
     t.mapping = THREE.EquirectangularReflectionMapping;
     scene.environment = pmrem.fromEquirectangular(t).texture; t.dispose(); pmrem.dispose();
-    scene.environmentRotation.set(Math.PI / 2, 0, 0); scene.environmentIntensity = 1.0; need = true;   // the image is y-up, the kart frame z-up
+    scene.environmentRotation.set(Math.PI / 2, 0, 0); scene.environmentIntensity = blenderLook ? 1.0 : 0.9; need = true;   // the image is y-up, the kart frame z-up
   }, undefined, () => pmrem.dispose());
-  else pmrem.dispose();
-  const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(1.6, -2.2, 3.4);
+  const key = new THREE.DirectionalLight(0xffffff, 2.0); key.position.set(1.6, -2.2, 3.4);
   if (L.shadow) { key.castShadow = true; key.shadow.mapSize.set(L.shadow, L.shadow);
     Object.assign(key.shadow.camera, { left: -2.2, right: 2.2, top: 2.2, bottom: -2.2, near: 0.5, far: 9 }); key.shadow.bias = -0.0003; key.shadow.normalBias = 0.012; key.shadow.radius = 3; }
   scene.add(key);
-  // back light: app paint keeps the warm PARCO-orange one; Blender paint a soft near-white one (the warm one turns the charcoal copper)
-  const rim = blenderLook ? new THREE.DirectionalLight(0xfff0e0, 0.45) : new THREE.DirectionalLight(0xffb070, 0.9); rim.position.set(-2.5, 2.5, 1.6); scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x9fc4ff, 0.5); fill.position.set(-2, -2, 1); scene.add(fill);
+  // top softbox, like the renders' overhead light: lifts the seats, cockpit and the tops of the body panels
+  const top = new THREE.DirectionalLight(0xffffff, 0.9); top.position.set(0, 0.3, 4); scene.add(top);
+  // back lights from both rear corners outline the black body, kept neutral (a warm one turns the charcoal nose bronze); soft cool fill from the front
+  const rim = new THREE.DirectionalLight(0xfff4ea, 0.45); rim.position.set(-2.5, 2.5, 1.6); scene.add(rim);
+  const rim2 = new THREE.DirectionalLight(0xcfe0ff, 0.45); rim2.position.set(2.5, 2.8, 1.4); scene.add(rim2);
+  const fill = new THREE.DirectionalLight(0xdfe8ff, 0.45); fill.position.set(-2, -2, 1); scene.add(fill);
 
   const camera = new THREE.PerspectiveCamera(28, 1, 0.03, 60);
   camera.up.set(0, 0, 1);
